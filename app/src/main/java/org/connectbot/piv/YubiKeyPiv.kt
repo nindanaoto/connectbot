@@ -393,6 +393,7 @@ internal object YubiKeyPiv {
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             synchronized(heldLock) {
+                @Suppress("RETURN_VALUE_NOT_USED_COERCION")
                 session.onClose = { runCatching { context.unregisterReceiver(receiver) } }
             }
         }

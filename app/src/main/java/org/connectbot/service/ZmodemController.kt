@@ -226,10 +226,12 @@ class ZmodemController(
             abortTransfer("Transfer timed out")
             byteArrayOf()
         } catch (e: CancellationException) {
+            @Suppress("RETURN_VALUE_NOT_USED")
             runCatching { session?.cancel("Cancelled", notify = false) }
             cleanup(null)
             throw e
         } catch (e: TransportWriteFailure) {
+            @Suppress("RETURN_VALUE_NOT_USED")
             runCatching { session?.cancel("Transport failed", notify = false) }
             cleanup(e.message)
             if (bridge.transport === transport) bridge.dispatchDisconnect(DisconnectReason.IO_ERROR)
@@ -359,6 +361,7 @@ class ZmodemController(
 
         scope.launch(dispatchers.io) {
             mutex.withLock {
+                @Suppress("RETURN_VALUE_NOT_USED")
                 runCatching { session?.cancel("Disconnected", notify = false) }
                 cleanup(state.value.error)
             }
@@ -369,6 +372,7 @@ class ZmodemController(
         if (bridge.transport !== transport) return@withLock byteArrayOf()
 
         if (active) {
+            @Suppress("RETURN_VALUE_NOT_USED")
             runCatching { session?.cancel("Remote EOF", notify = false) }
             cleanup("Remote EOF")
             throw IOException("Remote EOF during Z-Modem transfer")
@@ -381,6 +385,7 @@ class ZmodemController(
         bridge.manager.prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         timer?.cancel()
         timer = null
+        @Suppress("RETURN_VALUE_NOT_USED")
         incomplete?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
         incomplete = null
         temporary.forEach { file ->
