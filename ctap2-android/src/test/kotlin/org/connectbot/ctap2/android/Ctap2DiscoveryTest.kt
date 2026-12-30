@@ -19,17 +19,68 @@ package org.connectbot.ctap2.android
 
 import android.app.Activity
 import android.content.Context
+import android.hardware.usb.UsbDevice
 import com.yubico.yubikit.android.YubiKitManager
+import com.yubico.yubikit.android.transport.usb.UsbYubiKeyDevice
+import com.yubico.yubikit.core.fido.FidoConnection
+import com.yubico.yubikit.core.util.Callback
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
+import org.mockito.Mockito.`when`
+import java.io.IOException
 
 class Ctap2DiscoveryTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun publishesOnlyDevicesWithAnOpenableFidoInterface() = runTest {
+        mockConstruction(YubiKitManager::class.java).use { sdk ->
+            val unrelatedDevice = mock(UsbYubiKeyDevice::class.java)
+            val securityKey = mock(UsbYubiKeyDevice::class.java)
+            val usbDevice = mock(UsbDevice::class.java)
+            val connection = mock(FidoConnection::class.java)
+            `when`(unrelatedDevice.openConnection(FidoConnection::class.java)).thenThrow(IOException("No FIDO interface"))
+            `when`(securityKey.openConnection(FidoConnection::class.java)).thenReturn(connection)
+            `when`(securityKey.usbDevice).thenReturn(usbDevice)
+            `when`(usbDevice.productName).thenReturn("Security key")
+
+            val detectedNames = mutableListOf<String?>()
+            val discovery = Ctap2Discovery(
+                mock(Context::class.java),
+                { _, name -> detectedNames.add(name) },
+                { },
+                { },
+                MutableStateFlow(Fido2ConnectionState.Disconnected),
+                backgroundScope,
+                Ctap2DeviceWorker(StandardTestDispatcher(testScheduler)),
+            )
+            doAnswer { invocation ->
+                val callback = invocation.getArgument<Callback<UsbYubiKeyDevice>>(1)
+                callback.invoke(unrelatedDevice)
+                callback.invoke(securityKey)
+                null
+            }.`when`(sdk.constructed().single()).startUsbDiscovery(any(), any())
+
+            discovery.use {
+                it.startUsbDiscovery()
+                runCurrent()
+                assertEquals(listOf("Security key"), detectedNames)
+                verify(connection).close()
+            }
+        }
+    }
+
     @Test
     fun repeatedUsbStartIsIdempotentAndCloseStopsDiscovery() {
         mockConstruction(YubiKitManager::class.java).use { sdk ->
@@ -40,6 +91,8 @@ class Ctap2DiscoveryTest {
                 { },
                 { disconnects++ },
                 MutableStateFlow(Fido2ConnectionState.Disconnected),
+                TestScope(),
+                Ctap2DeviceWorker(StandardTestDispatcher()),
             )
             discovery.startUsbDiscovery()
             discovery.startUsbDiscovery()
@@ -61,6 +114,8 @@ class Ctap2DiscoveryTest {
                 { },
                 { },
                 MutableStateFlow(Fido2ConnectionState.Disconnected),
+                TestScope(),
+                Ctap2DeviceWorker(StandardTestDispatcher()),
             )
             discovery.startNfcDiscovery(activity)
             discovery.close()
@@ -82,6 +137,8 @@ class Ctap2DiscoveryTest {
                 { },
                 { },
                 MutableStateFlow(Fido2ConnectionState.Disconnected),
+                TestScope(),
+                Ctap2DeviceWorker(StandardTestDispatcher()),
             )
             discovery.startNfcDiscovery(activity)
             discovery.stopNfcDiscovery(activity)

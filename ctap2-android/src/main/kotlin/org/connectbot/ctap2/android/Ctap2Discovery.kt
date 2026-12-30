@@ -19,84 +19,63 @@ package org.connectbot.ctap2.android
 
 import android.app.Activity
 import android.content.Context
-import android.hardware.usb.UsbManager
 import com.yubico.yubikit.android.YubiKitManager
 import com.yubico.yubikit.android.transport.nfc.NfcConfiguration
 import com.yubico.yubikit.android.transport.nfc.NfcNotAvailable
-import com.yubico.yubikit.android.transport.nfc.NfcYubiKeyDevice
 import com.yubico.yubikit.android.transport.usb.DeviceFilter
 import com.yubico.yubikit.android.transport.usb.UsbConfiguration
-import com.yubico.yubikit.android.transport.usb.UsbYubiKeyDevice
-import com.yubico.yubikit.core.YubiKeyDevice
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import org.connectbot.ctap2.android.Fido2ConnectionState
+import kotlinx.coroutines.launch
 import timber.log.Timber
 
 class Ctap2Discovery(
-    private val context: Context,
+    context: Context,
     private val onUsbDevice: (Ctap2Device, String?) -> Unit,
     private val onNfcDevice: (Ctap2Device) -> Unit,
     private val onDisconnect: () -> Unit,
     private val _connectionState: MutableStateFlow<Fido2ConnectionState>,
+    private val scope: CoroutineScope,
+    private val deviceWorker: Ctap2DeviceWorker,
 ) : java.io.Closeable {
     private var nfcActivity: Activity? = null
     private val yubiKitManager = YubiKitManager(context)
-    private var usbDiscoveryActive = false
+    private var usbDiscoveryScope: CoroutineScope? = null
+
     fun startUsbDiscovery() {
-        if (usbDiscoveryActive) {
-            Timber.d("USB discovery already active, skipping duplicate start")
-            return
-        }
+        if (usbDiscoveryScope != null) return
 
+        val discoveryScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        usbDiscoveryScope = discoveryScope
         try {
-            val usbConfig = UsbConfiguration().setDeviceFilter(FIDO2_DEVICE_FILTER)
-            yubiKitManager.startUsbDiscovery(usbConfig) { device ->
-                Timber.d("USB FIDO2 device detected: ${device.usbDevice.productName}")
-                onUsbDevice(Ctap2Device(device), device.usbDevice.productName)
-            }
-            usbDiscoveryActive = true
-
-            // Also check for already-connected USB devices
-            checkForConnectedUsbDevices()
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to start USB discovery")
-            _connectionState.value = Fido2ConnectionState.Error(e.message ?: "USB discovery failed")
-        }
-    }
-
-    /**
-     * Check for already-connected USB devices.
-     * YubiKit's startUsbDiscovery may not immediately detect devices that were
-     * connected before discovery started.
-     */
-    private fun checkForConnectedUsbDevices() {
-        try {
-            val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
-            val deviceList = usbManager.deviceList
-
-            for ((_, usbDevice) in deviceList) {
-                // Check if this is a supported FIDO2 security key
-                if (usbDevice.vendorId in SUPPORTED_VENDOR_IDS) {
-                    Timber.d("Found already-connected FIDO2 device: ${usbDevice.productName}")
-
-                    if (usbManager.hasPermission(usbDevice)) {
-                        Timber.d("Already have permission for device, connecting...")
-                        try {
-                            val device = UsbYubiKeyDevice(usbManager, usbDevice)
-                            onUsbDevice(Ctap2Device(device), usbDevice.productName)
-                        } catch (e: Exception) {
-                            Timber.e(e, "Failed to connect to USB device")
-                        }
-                    } else {
-                        Timber.d("Need permission for device, will be requested by YubiKit")
-                        // YubiKit will request permission via its discovery mechanism
+            // YubiKit enumerates attached devices and handles Android USB permission.
+            val usbConfig = UsbConfiguration().setDeviceFilter(DeviceFilter())
+            yubiKitManager.startUsbDiscovery(usbConfig) { usbDevice ->
+                discoveryScope.launch {
+                    val device = Ctap2Device(usbDevice)
+                    try {
+                        // Opening a FIDO connection checks the HID report descriptor.
+                        deviceWorker.execute { device.checkUsbFidoInterface() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.d(e, "USB device does not provide an accessible FIDO interface")
+                        return@launch
                     }
-                    break // Only handle the first FIDO2 device found
+                    ensureActive()
+                    onUsbDevice(device, usbDevice.usbDevice.productName)
                 }
             }
         } catch (e: Exception) {
-            Timber.e(e, "Failed to check for connected USB devices")
+            discoveryScope.cancel()
+            usbDiscoveryScope = null
+            Timber.e(e, "Failed to start USB discovery")
+            _connectionState.value = Fido2ConnectionState.Error(e.message ?: "USB discovery failed")
         }
     }
 
@@ -105,12 +84,13 @@ class Ctap2Discovery(
      * Call this when the activity is no longer visible.
      */
     fun stopUsbDiscovery() {
+        usbDiscoveryScope?.cancel()
+        usbDiscoveryScope = null
         try {
             yubiKitManager.stopUsbDiscovery()
         } catch (e: Exception) {
             Timber.e(e, "Failed to stop USB discovery")
         } finally {
-            usbDiscoveryActive = false
             // YubiKit invalidates the discovered device when discovery stops.
             onDisconnect()
         }
@@ -151,25 +131,5 @@ class Ctap2Discovery(
     override fun close() {
         nfcActivity?.let(::stopNfcDiscovery)
         stopUsbDiscovery()
-    }
-
-    companion object {
-        private const val TAG = "Ctap2Discovery"
-
-        /** Yubico vendor ID for USB devices */
-        private const val YUBICO_VENDOR_ID = 0x1050
-
-        /** SoloKey vendor ID for USB devices (pid.codes open source hardware) */
-        private const val SOLOKEY_VENDOR_ID = 0x1209
-
-        /** Set of supported FIDO2 security key vendor IDs */
-        private val SUPPORTED_VENDOR_IDS = setOf(YUBICO_VENDOR_ID, SOLOKEY_VENDOR_ID)
-
-        /**
-         * DeviceFilter that accepts all FIDO2 security keys.
-         * The base DeviceFilter class allows all devices by default (returns true).
-         * We use this instead of the default YubicoVendorFilter which only accepts Yubico devices.
-         */
-        private val FIDO2_DEVICE_FILTER = DeviceFilter()
     }
 }

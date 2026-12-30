@@ -33,20 +33,21 @@ import kotlin.coroutines.resumeWithException
 
 /** Opens CTAP2 sessions on an Android-discovered device. Use through [Ctap2DeviceWorker]. */
 class Ctap2Device internal constructor(private val device: YubiKeyDevice) {
+    internal fun checkUsbFidoInterface() = openUsbFidoConnection().use { }
+
     /**
      * Open on the device worker. The caller owns the session across PIN entry.
      * YubiKit closes requestConnection's borrowed connection when the callback returns.
      */
-    fun openUsbSession(): Ctap2Client {
-        val connection = try {
-            device.openConnection(FidoConnection::class.java)
-        } catch (error: IOException) {
-            // YubiKit 3.3.0 exposes a failed HID report descriptor read only by message.
-            // It releases the interface and closes the failed connection before throwing.
-            if (error.message != "Failed to read report descriptor") throw error
-            device.openConnection(FidoConnection::class.java)
-        }
-        return YubiKitCtap2Client.open(connection)
+    fun openUsbSession(): Ctap2Client = YubiKitCtap2Client.open(openUsbFidoConnection())
+
+    private fun openUsbFidoConnection(): FidoConnection = try {
+        device.openConnection(FidoConnection::class.java)
+    } catch (error: IOException) {
+        // YubiKit 3.3.0 exposes a failed HID report descriptor read only by message.
+        // It releases the interface and closes the failed connection before throwing.
+        if (error.message != "Failed to read report descriptor") throw error
+        device.openConnection(FidoConnection::class.java)
     }
 
     /** Executes and closes the transient NFC session before its SDK callback returns. */

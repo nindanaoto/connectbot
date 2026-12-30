@@ -74,6 +74,7 @@ class Fido2Manager @Inject constructor(
 
     private val _connectionState = MutableStateFlow<Fido2ConnectionState>(Fido2ConnectionState.Disconnected)
     val connectionState: StateFlow<Fido2ConnectionState> = _connectionState.asStateFlow()
+    private val deviceWorker = Ctap2DeviceWorker(dispatchers.io)
     private val discovery = Ctap2Discovery(
         context,
         ::launchUsbConnect,
@@ -89,6 +90,8 @@ class Fido2Manager @Inject constructor(
         },
         ::disconnect,
         _connectionState,
+        scope,
+        deviceWorker,
     )
 
     private var currentDevice: Ctap2Device? = null
@@ -96,7 +99,6 @@ class Fido2Manager @Inject constructor(
 
     private var usbConnectInProgress = false
     private val nfcConnectionMutex = Mutex()
-    private val deviceWorker = Ctap2DeviceWorker(dispatchers.io)
     private val signingMutex = Mutex()
     private val importGeneration = AtomicLong()
 
